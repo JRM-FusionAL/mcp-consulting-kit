@@ -370,3 +370,57 @@ def test_observability_logs_health_when_enabled(monkeypatch, caplog):
     assert response.status_code == 200
     payload = json.loads(caplog.records[-1].message)
     assert payload["path"] == "/health"
+
+
+def test_role_scoped_keys_do_not_escalate_read_to_write(monkeypatch):
+    monkeypatch.setenv("API_READ_KEYS", "synthetic-reader")
+    monkeypatch.setenv("API_WRITE_KEYS", "synthetic-writer")
+    monkeypatch.delenv("API_KEYS", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    request = build_request()
+
+    security._verify_api_key(request, "synthetic-reader", "read")
+    security._verify_api_key(request, "synthetic-writer", "read")
+    security._verify_api_key(request, "synthetic-writer", "write")
+    with pytest.raises(HTTPException) as denied:
+        security._verify_api_key(request, "synthetic-reader", "write")
+    assert denied.value.status_code == 401
+
+
+def test_mounted_mcp_denies_read_alias_for_write_tool_before_dispatch(monkeypatch):
+    from mcp_auth import protect_mcp
+
+    monkeypatch.setenv("API_READ_KEYS", "synthetic-reader")
+    monkeypatch.setenv("API_WRITE_KEYS", "synthetic-writer")
+    monkeypatch.delenv("API_KEYS", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    app = FastAPI()
+    dispatched = []
+    protect_mcp(app, security.verify_api_key, security.verify_write_api_key, {
+        "stripe_customer_lookup": "read", "slack_send": "write",
+    })
+
+    @app.post("/mcp/")
+    async def mcp_endpoint(payload: dict):
+        dispatched.append(payload)
+        return {"ok": True}
+
+    client = TestClient(app)
+    write_call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "slack_send", "arguments": {}}}
+    response = client.post("/mcp/", json=write_call, headers={"X-API-Key": "synthetic-reader"})
+    assert response.status_code == 401
+    assert dispatched == []
+
+    response = client.post("/mcp/", json=write_call, headers={"X-API-Key": "synthetic-writer"})
+    assert response.status_code == 200
+    assert len(dispatched) == 1
+
+    unknown_call = {**write_call, "params": {"name": "future_tool", "arguments": {}}}
+    response = client.post("/mcp/", json=unknown_call, headers={"X-API-Key": "synthetic-reader"})
+    assert response.status_code == 403
+    assert len(dispatched) == 1
+
+    batch = [write_call, {**write_call, "params": {"name": "stripe_customer_lookup", "arguments": {}}}]
+    response = client.post("/mcp/", json=batch, headers={"X-API-Key": "synthetic-reader"})
+    assert response.status_code == 401
+    assert len(dispatched) == 1

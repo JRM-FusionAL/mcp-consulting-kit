@@ -47,3 +47,9 @@ CI now runs dependency and image vulnerability scans.
 - Failing threshold: high and critical vulnerabilities for container scan.
 - Temporary waivers: add CVE IDs to `.trivyignore` with justification in SEC-TRACKER issue #11.
 - Cleanup policy: remove waivers after package/image upgrade lands.
+
+## Role-scoped MCP gateway aliases (T03)
+
+Services may accept `API_READ_KEYS` and `API_WRITE_KEYS` in addition to the existing `API_KEYS`/`API_KEY` compatibility aliases. Read aliases authorize read operations only. Write aliases authorize write and read operations. A key present in both role lists is a configuration error. The REST and mounted MCP handlers must apply the same role check; unknown MCP `tools/call` names are treated as writes. `API_KEY` and `API_KEYS` remain full access during overlap, so remove and revoke them to finish migration.
+
+Receiver-first sequence: deploy receiver role enforcement, test the read alias against a write route and MCP write tool (both must be denied before dispatch), then add gateway read/write aliases and move callers. Retain legacy aliases only for a named, expiring overlap. Revoke at the receiver before removing temporary client compatibility; do not re-enable a revoked key during recovery. If cutover fails after revocation, issue a fresh scoped key or disable the route.
