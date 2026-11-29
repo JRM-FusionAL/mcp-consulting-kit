@@ -42,7 +42,7 @@ services:
     restart: unless-stopped
   github-mcp-safe:
     build:
-      context: ./showcase-servers
+      context: "https://github.com/JRM-FusionAL/mcp-consulting-kit.git#d0fece16096f2a4818b231cd187334b00203110f:showcase-servers"
       dockerfile: github-mcp-safe/Dockerfile
     container_name: github-mcp-safe
     env_file:
