@@ -254,7 +254,7 @@ The script pauses and asks you to quit Claude Desktop if it is still running, th
 3. Runs health checks against the active port set
 4. Launches Claude Desktop
 
-Harden and validate Claude Desktop MCP config directly (backup + no-BOM JSON write + schema checks):
+Harden and validate Claude Desktop MCP config directly (encrypted recovery backup + atomic, no-BOM JSON write + validation):
 
 ```powershell
 # local server ports (8009/8101/8102/8103)
@@ -264,7 +264,20 @@ Harden and validate Claude Desktop MCP config directly (backup + no-BOM JSON wri
 ./scripts/harden-claude-mcp-config.ps1 -UseTunnelPorts
 ```
 
-This script will refuse to run while Claude is open unless you pass `-AllowClaudeRunning`.
+The script preserves unrelated settings and pins `mcp-remote` to `0.17.2`. Existing MCP server entries, including GitHub and Notion credentials or credential-broker settings, are preserved by default. Only add `-ReplaceExistingMcpEntries` after reviewing the entries that will be replaced. Remove `github-safe` and `notion-mcp` only with the separate `-RemoveCredentialedEntries` opt-in, and reacquire credentials through a reviewed user-bound broker before re-enabling those servers. The script does not implement client interpolation or a broker. HTTP is allowed only for the generated `localhost` bridge URLs.
+
+For example, after reviewing the profile and deciding to replace the managed server entries and remove the two named credentialed entries:
+
+```powershell
+./scripts/harden-claude-mcp-config.ps1 -ReplaceExistingMcpEntries -RemoveCredentialedEntries
+./scripts/harden-claude-mcp-config.ps1 -UseTunnelPorts -ReplaceExistingMcpEntries -RemoveCredentialedEntries
+```
+
+Without those switches existing entries are retained, so a ports-mode change does not silently replace a user's current server or broker configuration.
+
+Backups are encrypted with Windows CurrentUser DPAPI and receive an owner-only ACL. Inspect backup age and ACLs without reading contents using `./scripts/harden-claude-mcp-config.ps1 -ListBackups`. Backups are never auto-deleted; an operator must decide whether an aged backup can be removed. Treat entries marked `LegacyPossiblyCleartext=true` as sensitive. Restore a protected backup with `./scripts/harden-claude-mcp-config.ps1 -RestoreBackup <backup-path>`. Restore validates JSON before atomically replacing the config. The script refuses to run while Claude is open unless you pass `-AllowClaudeRunning`.
+
+The script has a synthetic-only `-TestMode -ConfigPath <temp-file>` option for non-Windows tests. It requires a temporary `T08_TEST_BACKUP_KEY`; do not use that mode or key with real configs. The T08 GitHub Actions job uses a disposable synthetic profile on Windows to exercise DPAPI, ACLs, opt-in gates, restore, and the active-Claude guard. This does not verify compatibility with an installed Claude Desktop build or its live profile.
 
 If you want to keep Claude closed while only preparing the tunnel:
 
