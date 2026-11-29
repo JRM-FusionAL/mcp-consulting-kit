@@ -35,6 +35,20 @@ jobs:
         shell: cmd
         run: scripts\run-security-smoke.cmd
 
+  receiver-credential-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Install receiver test dependencies
+        run: python -m pip install -r showcase-servers/api-integration-hub/requirements.txt pytest
+      - name: Verify credential roles at the receiver
+        run: |
+          PYTHONPATH="$PWD/showcase-servers/common" python -m pytest -q showcase-servers/common/test_security_common.py
+          PYTHONPATH="$PWD/showcase-servers/api-integration-hub:$PWD/showcase-servers/common" python -m pytest -q showcase-servers/api-integration-hub/test_t03_roles.py
+
   social-oauth:
     runs-on: ubuntu-latest
     steps:
