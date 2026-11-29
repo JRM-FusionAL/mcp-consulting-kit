@@ -2,7 +2,6 @@ import os
 import sys
 from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException
-from showcase_servers.common.security_baseline import apply_security_baseline
 
 from mcp_tools import (
     RedditPostRequest, RedditCommentRequest,
@@ -39,6 +38,7 @@ from security import (
     initialize_rate_limit_store,
     verify_api_key,
 )
+from mcp_auth import protect_mcp
 
 configure_cors(app)
 configure_observability(app)
@@ -47,6 +47,9 @@ initialize_rate_limit_store(app)
 from mcp_transport import mcp
 mcp.settings.streamable_http_path = "/"
 mcp_app = mcp.streamable_http_app()
+# Parent-route dependencies do not cover a mounted ASGI app, so the MCP path
+# is checked by middleware with the same key policy as the REST routes.
+protect_mcp(app, verify_api_key)
 app.mount("/mcp", mcp_app)
 
 
