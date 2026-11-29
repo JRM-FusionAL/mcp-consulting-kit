@@ -5,19 +5,19 @@ Copies core logic from github-mcp-safe standalone repo.
 Self-contained — no cross-repo imports.
 """
 
-import os
 import asyncio
 import time
-import random
 import logging
 from collections import deque
 from dataclasses import dataclass
 from typing import Optional
+from urllib.parse import urlsplit
+
 import httpx
 
+from policy import Policy, PolicyError, normalize_origin, normalize_repo
+
 logger = logging.getLogger("github-mcp-safe.tools")
-GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
-GITHUB_API = "https://api.github.com"
 
 # --- Rate limiter ---
 
@@ -74,62 +74,110 @@ _limiter = GitHubRateLimiter()
 
 # --- GitHub API client ---
 
-def _headers():
-    h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-    if GITHUB_TOKEN:
-        h["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-    return h
+def _configuration() -> tuple[str, Policy]:
+    import os
 
-async def _get(path: str, params: dict = None) -> any:
-    await _limiter.wait_if_needed()
-    async with httpx.AsyncClient() as client:
-        r = await client.get(f"{GITHUB_API}{path}", headers=_headers(), params=params, timeout=15)
-        r.raise_for_status()
-        _limiter.metrics.successful_requests += 1
-        return r.json()
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    if not token:
+        raise PolicyError("GitHub read token required (set GITHUB_TOKEN)")
+    policy = Policy.from_env()
+    return token, policy
 
-async def _post(path: str, json: dict) -> any:
-    await _limiter.wait_if_needed()
-    async with httpx.AsyncClient() as client:
-        r = await client.post(f"{GITHUB_API}{path}", headers=_headers(), json=json, timeout=15)
-        r.raise_for_status()
-        _limiter.metrics.successful_requests += 1
-        return r.json()
 
-async def _graphql(query: str, variables: dict) -> any:
+def _api_url(policy: Policy, path: str) -> str:
+    """Build a URL only under the configured HTTPS GitHub API origin."""
+    if not path.startswith("/") or path.startswith("//") or "\\" in path:
+        raise PolicyError("GitHub API path must be origin-relative")
+    if "?" in path or "#" in path or "%" in path:
+        raise PolicyError("query parameters must be passed separately")
+    scheme, host, port, prefix = normalize_origin(policy.api_origin)
+    parts = urlsplit(policy.api_origin)
+    if parts.netloc.lower() not in {host, f"{host}:{port}"}:
+        raise PolicyError("GitHub API origin is malformed")
+    if path == "/graphql" and prefix.endswith("/api/v3"):
+        # GitHub Enterprise Server exposes GraphQL beside /api/v3, at /api/graphql.
+        path = prefix.removesuffix("/v3") + "/graphql"
+        prefix = ""
+    if prefix and not (path == prefix or path.startswith(prefix + "/")):
+        # Callers pass API-relative paths; enterprise API prefixes are added here.
+        path = prefix + path
+    if any(segment in {".", "..", ""} for segment in path.split("/")[1:]):
+        raise PolicyError("GitHub API path contains empty or dot segments")
+    return f"{scheme}://{parts.netloc}{path}"
+
+
+def _headers(token: str) -> dict:
+    return {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "User-Agent": "github-mcp-safe/1.0",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+
+
+async def _request(method: str, path: str, *, repo: Optional[str] = None,
+                   write: bool = False, params: dict = None, payload: dict = None):
+    read_token, policy = _configuration()
+    if repo is not None:
+        if write:
+            policy.check_write(repo, read_token)
+        else:
+            policy.check_read(repo)
+    elif write:
+        raise PolicyError("writes must name an approved repository")
+    url = _api_url(policy, path)
+    token = policy.write_token if write else read_token
     await _limiter.wait_if_needed()
-    async with httpx.AsyncClient() as client:
-        r = await client.post(
-            "https://api.github.com/graphql",
-            headers=_headers(),
-            json={"query": query, "variables": variables},
-            timeout=15,
+    async with httpx.AsyncClient(follow_redirects=False, timeout=15) as client:
+        response = await client.request(
+            method, url, headers=_headers(token), params=params, json=payload
         )
-        r.raise_for_status()
+        response.raise_for_status()
         _limiter.metrics.successful_requests += 1
-        return r.json().get("data", {})
+        return response.json()
+
+
+async def _get(path: str, params: dict = None, repo: Optional[str] = None) -> any:
+    return await _request("GET", path, repo=repo, params=params)
+
+
+async def _post(path: str, json: dict, repo: str) -> any:
+    return await _request("POST", path, repo=repo, write=True, payload=json)
+
+
+async def _graphql(query: str, variables: dict, repo: str) -> any:
+    owner, name = repo.split("/", 1)
+    if (variables.get("owner"), variables.get("repo")) != (owner, name):
+        raise PolicyError("GraphQL owner/repo variables must match the target repository")
+    data = await _request("POST", "/graphql", repo=repo, payload={
+        "query": query, "variables": variables,
+    })
+    return data.get("data", {})
 
 # --- Tool implementations ---
 
 async def list_issues(repo: str, state: str = "open",
                       labels: Optional[str] = None, per_page: int = 30) -> dict:
+    repo = normalize_repo(repo)
     params = {"state": state, "per_page": min(per_page, 100)}
     if labels:
         params["labels"] = labels
-    issues = await _get(f"/repos/{repo}/issues", params=params)
+    issues = await _get(f"/repos/{repo}/issues", params=params, repo=repo)
     return {"repo": repo, "count": len(issues), "issues": issues}
 
 async def create_issue(repo: str, title: str,
                        body: Optional[str] = None, labels: Optional[list] = None) -> dict:
+    repo = normalize_repo(repo)
     payload = {"title": title}
     if body:
         payload["body"] = body
     if labels:
         payload["labels"] = labels
-    issue = await _post(f"/repos/{repo}/issues", json=payload)
+    issue = await _post(f"/repos/{repo}/issues", json=payload, repo=repo)
     return {"number": issue["number"], "url": issue["html_url"], "title": issue["title"]}
 
 async def bulk_analyze_issues(repo: str, max_issues: int = 10) -> dict:
+    repo = normalize_repo(repo)
     owner, repo_name = repo.split("/")
     query = """
     query($owner: String!, $repo: String!, $maxIssues: Int!) {
@@ -144,7 +192,9 @@ async def bulk_analyze_issues(repo: str, max_issues: int = 10) -> dict:
         }
       }
     }"""
-    data = await _graphql(query, {"owner": owner, "repo": repo_name, "maxIssues": max_issues})
+    data = await _graphql(
+        query, {"owner": owner, "repo": repo_name, "maxIssues": max_issues}, repo=repo
+    )
     issues = data["repository"]["issues"]["nodes"]
     analyzed = []
     for issue in issues:
