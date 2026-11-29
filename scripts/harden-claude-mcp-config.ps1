@@ -64,7 +64,11 @@ function Write-Atomic([string]$Path, [byte[]]$Bytes) {
     $tmp = "$Path.tmp-$([guid]::NewGuid().ToString('N'))"
     try {
         Write-ProtectedBytes $tmp $Bytes
-        if (Test-Path -LiteralPath $Path) { [IO.File]::Move($tmp, $Path, $true) }
+        if (Test-Path -LiteralPath $Path) {
+            # Windows replacement preserves the destination DACL. Protect it before the swap.
+            Set-OwnerOnlyAcl $Path
+            [IO.File]::Replace($tmp, $Path, [NullString]::Value)
+        }
         else { [IO.File]::Move($tmp, $Path) }
     } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } }
 }
@@ -84,7 +88,7 @@ if ($ListBackups) {
         [pscustomobject]@{
             Path = $_.FullName
             AgeDays = [math]::Round(((Get-Date) - $_.LastWriteTime).TotalDays, 1)
-            OwnerOnlyAcl = $aclState
+            InheritanceDisabled = $aclState
             AccessRules = $access
             LegacyPossiblyCleartext = $_.Name -like 'claude_desktop_config.json.bak-*'
         }

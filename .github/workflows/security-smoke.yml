@@ -55,6 +55,9 @@ jobs:
       - name: Exercise synthetic Claude config protection with Windows DPAPI
         shell: pwsh
         run: ./tests/test_harden_claude_mcp_config.ps1
+      - name: Check the Windows PowerShell desktop entry point
+        shell: powershell
+        run: ./tests/test_harden_claude_mcp_config.ps1
 
   security-scan:
     runs-on: ubuntu-latest
