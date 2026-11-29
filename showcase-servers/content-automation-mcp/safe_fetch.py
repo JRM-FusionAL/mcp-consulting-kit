@@ -21,6 +21,8 @@ from __future__ import annotations
 import ipaddress
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from threading import BoundedSemaphore
 from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
 from urllib.parse import quote, urljoin, urlsplit
@@ -153,25 +155,75 @@ def vet_addresses(host: str, port: int, resolver: Resolver) -> list[str]:
 # ── Connection-time enforcement ──
 
 
+# System name resolution has no per-call socket timeout. Reserve a worker
+# before submitting so stalled lookups can neither block callers indefinitely
+# nor accumulate an unbounded queue of abandoned futures.
+_DNS_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="content-dns")
+_DNS_SLOTS = BoundedSemaphore(4)
+
+
+def remaining(deadline: float, limit: Optional[float] = None) -> float:
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise FetchError("Request timed out")
+    return seconds if limit is None else min(seconds, limit)
+
+
+class DeadlineStream(httpcore.NetworkStream):
+    def __init__(self, inner, deadline):
+        self.inner = inner
+        self.deadline = deadline
+
+    def read(self, max_bytes, timeout=None):
+        return self.inner.read(max_bytes, timeout=remaining(self.deadline, timeout))
+
+    def write(self, buffer, timeout=None):
+        self.inner.write(buffer, timeout=remaining(self.deadline, timeout))
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        stream = self.inner.start_tls(ssl_context, server_hostname, timeout=remaining(self.deadline, timeout))
+        return DeadlineStream(stream, self.deadline)
+
+    def close(self):
+        self.inner.close()
+
+    def get_extra_info(self, info):
+        return self.inner.get_extra_info(info)
+
+
 class PinnedBackend(httpcore.NetworkBackend):
     """Resolve and vet the host when a connection opens, then connect to the vetted IP."""
 
-    def __init__(self, resolver: Resolver, inner: Optional[httpcore.NetworkBackend] = None):
+    def __init__(self, resolver: Resolver, deadline: float, inner: Optional[httpcore.NetworkBackend] = None):
+        self.deadline = deadline
         self._resolver = resolver
         self._inner = inner or httpcore.SyncBackend()
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
-        addresses = vet_addresses(host, port, self._resolver)
+        connect_deadline = time.monotonic() + remaining(self.deadline, timeout)
+        if not _DNS_SLOTS.acquire(timeout=remaining(connect_deadline)):
+            raise FetchError("Request timed out")
+        try:
+            lookup = _DNS_POOL.submit(vet_addresses, host, port, self._resolver)
+        except Exception:
+            _DNS_SLOTS.release()
+            raise
+        lookup.add_done_callback(lambda _: _DNS_SLOTS.release())
+        try:
+            addresses = lookup.result(timeout=remaining(connect_deadline))
+        except FutureTimeout as exc:
+            raise FetchError("Request timed out") from exc
         last_error: Optional[Exception] = None
         for address in addresses:
             try:
-                return self._inner.connect_tcp(
+                stream = self._inner.connect_tcp(
                     address,
                     port,
-                    timeout=timeout,
+                    timeout=remaining(connect_deadline),
                     local_address=local_address,
                     socket_options=socket_options,
                 )
+                return DeadlineStream(stream, self.deadline)
             except httpcore.ConnectError as exc:
                 last_error = exc
         assert last_error is not None
@@ -244,8 +296,8 @@ def fetch_bytes(
     max_redirects = MAX_REDIRECTS if max_redirects is None else max_redirects
     total_timeout = TOTAL_TIMEOUT_SECONDS if total_timeout is None else total_timeout
     resolver = resolver or DEFAULT_RESOLVER
-    backend = PinnedBackend(resolver, network_backend or DEFAULT_NETWORK_BACKEND)
     deadline = time.monotonic() + total_timeout
+    backend = PinnedBackend(resolver, deadline, network_backend or DEFAULT_NETWORK_BACKEND)
     current = url
 
     pool = httpcore.ConnectionPool(
@@ -259,14 +311,12 @@ def fetch_bytes(
     try:
         for _hop in range(max_redirects + 1):
             scheme, host, port = _check_url(current)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise FetchError("Request timed out")
+            budget = remaining(deadline)
             timeouts = {
-                "connect": min(CONNECT_TIMEOUT_SECONDS, remaining),
-                "read": min(IO_TIMEOUT_SECONDS, remaining),
-                "write": min(IO_TIMEOUT_SECONDS, remaining),
-                "pool": min(IO_TIMEOUT_SECONDS, remaining),
+                "connect": min(CONNECT_TIMEOUT_SECONDS, budget),
+                "read": min(IO_TIMEOUT_SECONDS, budget),
+                "write": min(IO_TIMEOUT_SECONDS, budget),
+                "pool": min(IO_TIMEOUT_SECONDS, budget),
             }
             parts = urlsplit(current)
             default_port = 443 if scheme == "https" else 80
@@ -288,7 +338,7 @@ def fetch_bytes(
                     "GET",
                     request_url,
                     headers=headers,
-                    extensions={"timeouts": timeouts},
+                    extensions={"timeout": timeouts},
                 ) as response:
                     status = response.status
                     resp_headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in response.headers}
@@ -312,6 +362,7 @@ def fetch_bytes(
                         chunks.append(chunk)
                         if time.monotonic() > deadline:
                             raise FetchError("Request timed out")
+                    remaining(deadline)
                     return FetchResult(
                         url=current,
                         status=status,

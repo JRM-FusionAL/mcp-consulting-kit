@@ -52,6 +52,7 @@ class FakeStream(httpcore.NetworkStream):
             self.pending = self.handler(hdrs.get("host"), path)
 
     def read(self, max_bytes, timeout=None):
+        assert timeout is not None and 0 < timeout <= safe_fetch.IO_TIMEOUT_SECONDS
         if self.read_timeout:
             raise httpcore.ReadTimeout("slow")
         if not self.pending:
@@ -87,6 +88,7 @@ class FakeBackend(httpcore.NetworkBackend):
         return route(path) if callable(route) else route
 
     def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        assert timeout is not None and 0 < timeout <= safe_fetch.CONNECT_TIMEOUT_SECONDS
         self.connections.append((host, port))
         stream = FakeStream(self, host, self.handler)
         stream.read_timeout = self.read_timeout
@@ -321,6 +323,22 @@ def test_upstream_error_status_is_an_error(net):
     net.routes["feeds.example.com"] = http_response(b"nope", status=404)
     with pytest.raises(FetchError, match="404"):
         safe_fetch.fetch_bytes("http://feeds.example.com/")
+
+
+def test_dns_wait_respects_total_budget_without_connecting(net):
+    from threading import Event
+    release = Event()
+
+    def slow_lookup(host, port):
+        release.wait(3)
+        return ["93.184.216.34"]
+
+    try:
+        with pytest.raises(FetchError, match="timed out"):
+            safe_fetch.fetch_bytes("https://feeds.example.com", resolver=slow_lookup, total_timeout=0.1)
+        assert net.connections == []
+    finally:
+        release.set()
 
 
 def test_read_timeout_is_an_error(net):
