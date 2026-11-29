@@ -5,9 +5,10 @@ WORKDIR /app
 COPY content-automation-mcp/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY common/ ./showcase_servers/common/
+COPY common/*.py ./showcase_servers/common/
 RUN touch ./showcase_servers/__init__.py
-COPY content-automation-mcp/ .
+COPY content-automation-mcp/main.py content-automation-mcp/mcp_tools.py content-automation-mcp/mcp_transport.py content-automation-mcp/safe_fetch.py content-automation-mcp/scraper.py content-automation-mcp/security.py ./
+COPY content-automation-mcp/well-known/mcp/server-card.json ./well-known/mcp/server-card.json
 
 ENV PORT=8103
 
