@@ -56,7 +56,7 @@ services:
     restart: unless-stopped
   intelligence-mcp:
     build:
-      context: .
+      context: "https://github.com/JRM-FusionAL/mcp-consulting-kit.git#d0fece16096f2a4818b231cd187334b00203110f"
       dockerfile: Dockerfile.intelligence
     container_name: intelligence-mcp
     env_file:
