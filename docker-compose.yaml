@@ -1,7 +1,7 @@
 services:
   api-integration-hub:
     build:
-      context: ./showcase-servers
+      context: "https://github.com/JRM-FusionAL/mcp-consulting-kit.git#d0fece16096f2a4818b231cd187334b00203110f:showcase-servers"
       dockerfile: api-integration-hub/Dockerfile
     container_name: api-integration-hub
     env_file:
@@ -14,7 +14,7 @@ services:
     restart: unless-stopped
   business-intelligence-mcp:
     build:
-      context: ./showcase-servers
+      context: "https://github.com/JRM-FusionAL/mcp-consulting-kit.git#d0fece16096f2a4818b231cd187334b00203110f:showcase-servers"
       dockerfile: business-intelligence-mcp/Dockerfile
     container_name: business-intelligence-mcp
     env_file:
@@ -29,7 +29,7 @@ services:
     restart: unless-stopped
   content-automation-mcp:
     build:
-      context: ./showcase-servers
+      context: "https://github.com/JRM-FusionAL/mcp-consulting-kit.git#d0fece16096f2a4818b231cd187334b00203110f:showcase-servers"
       dockerfile: content-automation-mcp/Dockerfile
     container_name: content-automation-mcp
     env_file:
