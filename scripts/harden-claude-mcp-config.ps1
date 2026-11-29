@@ -14,6 +14,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+if ($onWindows -and $PSVersionTable.PSEdition -eq 'Desktop') {
+    Add-Type -AssemblyName System.Security
+}
 if (-not $ConfigPath) {
     if (-not $onWindows) { throw 'This script targets Windows. Use -ConfigPath with -TestMode only for synthetic tests.' }
     $ConfigPath = Join-Path $env:APPDATA 'Claude\claude_desktop_config.json'
