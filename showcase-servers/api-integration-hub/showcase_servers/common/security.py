@@ -270,6 +270,8 @@ def _load_role_api_keys() -> tuple[set[str], set[str]]:
     write_keys = parse("API_WRITE_KEYS")
     if read_keys & write_keys:
         raise HTTPException(status_code=500, detail="API read and write key sets must be disjoint")
+    if read_keys & legacy:
+        raise HTTPException(status_code=500, detail="Read-only API keys must not appear in full-access legacy key sets")
     return read_keys | write_keys | legacy, write_keys | legacy
 
 

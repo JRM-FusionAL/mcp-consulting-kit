@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, ConfigDict
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -29,6 +29,7 @@ if not _common_path.exists():
     _common_path = Path(__file__).resolve().parent / "showcase-servers" / "common"
 sys.path.insert(0, str(_common_path))
 from security import verify_api_key
+from mcp_auth import protect_mcp
 
 # ─────────────────────────────────────────────
 # Server Init
@@ -633,19 +634,12 @@ async def _lifespan(app):
 app = FastAPI(lifespan=_lifespan)
 
 
-@app.middleware("http")
-async def authenticate_mcp(request: Request, call_next):
-    if request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
-        key = request.headers.get("X-API-Key")
-        if not key:
-            scheme, _, bearer = request.headers.get("Authorization", "").partition(" ")
-            if scheme.lower() == "bearer":
-                key = bearer.strip()
-        try:
-            verify_api_key(request, key)
-        except HTTPException as exc:
-            return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
-    return await call_next(request)
+protect_mcp(app, verify_api_key, tool_roles={
+    "intelligence_get_hot_topics": "read",
+    "intelligence_find_business_leads": "read",
+    "intelligence_get_trending_repos": "read",
+    "intelligence_daily_pulse": "read",
+})
 
 
 @app.get("/health")
