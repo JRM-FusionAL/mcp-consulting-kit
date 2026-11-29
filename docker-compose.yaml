@@ -2,7 +2,16 @@ services:
   api-integration-hub:
     build:
       context: "https://github.com/JRM-FusionAL/mcp-consulting-kit.git#d0fece16096f2a4818b231cd187334b00203110f:showcase-servers"
-      dockerfile: api-integration-hub/Dockerfile
+      dockerfile_inline: |
+        FROM python:3.11-slim
+        WORKDIR /app
+        COPY api-integration-hub/requirements.txt .
+        RUN pip install --no-cache-dir -r requirements.txt
+        COPY api-integration-hub/ .
+        RUN touch ./showcase_servers/__init__.py
+        COPY common/ ./showcase_servers/common/
+        ENV PORT=8102
+        CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8102", "--forwarded-allow-ips", "*"]
     container_name: api-integration-hub
     env_file:
     - ./showcase-servers/api-integration-hub/.env
@@ -15,7 +24,19 @@ services:
   business-intelligence-mcp:
     build:
       context: "https://github.com/JRM-FusionAL/mcp-consulting-kit.git#d0fece16096f2a4818b231cd187334b00203110f:showcase-servers"
-      dockerfile: business-intelligence-mcp/Dockerfile
+      dockerfile_inline: |
+        FROM python:3.11-slim
+        RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+        RUN pip install --no-cache-dir --upgrade pip "setuptools>=78.1.1" wheel && rm -rf /usr/local/lib/python3.11/ensurepip
+        WORKDIR /app
+        COPY business-intelligence-mcp/requirements.txt .
+        RUN pip install --no-cache-dir -r requirements.txt
+        COPY business-intelligence-mcp/ .
+        RUN touch ./showcase_servers/__init__.py
+        COPY common/ ./showcase_servers/common/
+        RUN python -m pip uninstall -y pip && rm -rf /usr/local/lib/python3.11/site-packages/pip* /usr/local/bin/pip*
+        ENV PORT=8101
+        CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8101", "--forwarded-allow-ips", "*"]
     container_name: business-intelligence-mcp
     env_file:
     - ./showcase-servers/business-intelligence-mcp/.env
