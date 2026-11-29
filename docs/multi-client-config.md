@@ -8,7 +8,7 @@
 ## Claude Desktop
 **File:** `%APPDATA%\Claude\claude_desktop_config.json`
 
-Use `scripts/harden-claude-mcp-config.ps1` to update the supported stdio bridge entries. It preserves unrelated fields, removes credentialed GitHub/Notion entries until a reviewed user-bound credential broker is configured, and pins `mcp-remote`. Protected backups use Windows CurrentUser DPAPI plus an owner-only ACL. List backup age and ACL metadata with `-ListBackups`; restore a selected file with `-RestoreBackup <path>`. Expired backups require an operator decision before manual removal.
+Use `scripts/harden-claude-mcp-config.ps1` to add supported stdio bridge entries. Existing named server entries are preserved by default. Pass `-ReplaceExistingMcpEntries` only after reviewing existing entries and broker settings. Removing `github-safe` or `notion-mcp` requires the separate `-RemoveCredentialedEntries` opt-in; reacquire credentials using a reviewed user-bound broker before re-enabling either service. The bridge pins `mcp-remote` to `0.17.2`. Protected backups use Windows CurrentUser DPAPI plus an owner-only ACL. List backup age and ACL metadata with `-ListBackups`; restore a selected file with `-RestoreBackup <path>`. Expired backups require an operator decision before manual removal.
 
 Add these alongside the existing `fusional-gateway` entry:
 

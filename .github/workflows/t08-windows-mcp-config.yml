@@ -1,0 +1,21 @@
+name: T08 Windows Claude config safety
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/harden-claude-mcp-config.ps1'
+      - 'tests/test_harden_claude_mcp_config.ps1'
+      - '.github/workflows/t08-windows-mcp-config.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-profile:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise DPAPI, ACLs, opt-in gates, restore, and running-Claude guard
+        shell: pwsh
+        run: ./tests/test_harden_claude_mcp_config.ps1
