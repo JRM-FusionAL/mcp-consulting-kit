@@ -1,5 +1,8 @@
 from types import SimpleNamespace
+import ast
 import json
+import asyncio
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -370,3 +373,204 @@ def test_observability_logs_health_when_enabled(monkeypatch, caplog):
     assert response.status_code == 200
     payload = json.loads(caplog.records[-1].message)
     assert payload["path"] == "/health"
+
+
+def test_role_scoped_keys_do_not_escalate_read_to_write(monkeypatch):
+    monkeypatch.setenv("API_READ_KEYS", "synthetic-reader")
+    monkeypatch.setenv("API_WRITE_KEYS", "synthetic-writer")
+    monkeypatch.delenv("API_KEYS", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    request = build_request()
+
+    security._verify_api_key(request, "synthetic-reader", "read")
+    security._verify_api_key(request, "synthetic-writer", "read")
+    security._verify_api_key(request, "synthetic-writer", "write")
+    with pytest.raises(HTTPException) as denied:
+        security._verify_api_key(request, "synthetic-reader", "write")
+    assert denied.value.status_code == 401
+
+
+def test_read_only_alias_collision_with_legacy_full_access_fails_closed(monkeypatch):
+    monkeypatch.setenv("API_READ_KEYS", "same-synthetic-key")
+    monkeypatch.setenv("API_KEY", "same-synthetic-key")
+    monkeypatch.delenv("API_KEYS", raising=False)
+    with pytest.raises(HTTPException) as denied:
+        security._verify_api_key(build_request(), "same-synthetic-key", "write")
+    assert denied.value.status_code == 500
+    assert "full-access legacy" in denied.value.detail
+
+
+def test_mounted_mcp_denies_read_alias_for_write_tool_before_dispatch(monkeypatch):
+    from mcp_auth import protect_mcp
+
+    monkeypatch.setenv("API_READ_KEYS", "synthetic-reader")
+    monkeypatch.setenv("API_WRITE_KEYS", "synthetic-writer")
+    monkeypatch.delenv("API_KEYS", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    app = FastAPI()
+    dispatched = []
+    protect_mcp(app, security.verify_api_key, security.verify_write_api_key, {
+        "stripe_customer_lookup": "read", "slack_send": "write",
+    })
+
+    @app.post("/mcp/")
+    async def mcp_endpoint(payload: dict):
+        dispatched.append(payload)
+        return {"ok": True}
+
+    client = TestClient(app)
+    write_call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "slack_send", "arguments": {}}}
+    response = client.post("/mcp/", json=write_call, headers={"X-API-Key": "synthetic-reader"})
+    assert response.status_code == 401
+    assert dispatched == []
+
+    response = client.post("/mcp/", json=write_call, headers={"X-API-Key": "synthetic-writer"})
+    assert response.status_code == 200
+    assert len(dispatched) == 1
+
+    unknown_call = {**write_call, "params": {"name": "future_tool", "arguments": {}}}
+    response = client.post("/mcp/", json=unknown_call, headers={"X-API-Key": "synthetic-reader"})
+    assert response.status_code == 403
+    assert len(dispatched) == 1
+
+    batch = [write_call, {**write_call, "params": {"name": "stripe_customer_lookup", "arguments": {}}}]
+    response = client.post("/mcp/", json=batch, headers={"X-API-Key": "synthetic-reader"})
+    assert response.status_code == 403
+    assert len(dispatched) == 1
+
+
+def _asgi_scope(headers):
+    return {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": "/mcp/", "raw_path": b"/mcp/",
+        "query_string": b"", "root_path": "", "headers": headers,
+        "client": ("127.0.0.1", 12345), "server": ("testserver", 80),
+    }
+
+
+def test_mcp_auth_checks_credentials_before_receiving_any_body(monkeypatch):
+    from mcp_auth import protect_mcp
+
+    monkeypatch.setenv("API_READ_KEYS", "synthetic-reader")
+    monkeypatch.delenv("API_WRITE_KEYS", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("API_KEYS", raising=False)
+    app = FastAPI()
+    protect_mcp(app, security.verify_api_key, security.verify_write_api_key, {"safe_read": "read"})
+    received = []
+    sent = []
+
+    async def receive():
+        received.append(True)
+        raise AssertionError("body must not be read before authentication")
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(app(_asgi_scope([(b"host", b"testserver"), (b"x-api-key", b"wrong")]), receive, send))
+    assert received == []
+    assert next(item for item in sent if item["type"] == "http.response.start")["status"] == 401
+
+
+def test_mcp_auth_counts_chunked_bytes_and_replays_bounded_body(monkeypatch):
+    from mcp_auth import MAX_MCP_BODY_BYTES, protect_mcp
+
+    monkeypatch.setenv("API_READ_KEYS", "synthetic-reader")
+    monkeypatch.setenv("API_WRITE_KEYS", "synthetic-writer")
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("API_KEYS", raising=False)
+    app = FastAPI()
+    dispatched = []
+    protect_mcp(app, security.verify_api_key, security.verify_write_api_key, {"write_tool": "write"})
+
+    @app.post("/mcp/")
+    async def endpoint(payload: dict):
+        dispatched.append(payload)
+        return {"ok": True}
+
+    body = json.dumps({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "write_tool"}}).encode()
+    split = len(body) // 2
+    chunks = [body[:split], body[split:]]
+    index = 0
+    responses = []
+
+    async def receive():
+        nonlocal index
+        if index >= len(chunks):
+            return {"type": "http.disconnect"}
+        chunk = chunks[index]
+        more = index < len(chunks) - 1
+        index += 1
+        return {"type": "http.request", "body": chunk, "more_body": more}
+
+    async def send(message):
+        responses.append(message)
+
+    headers = [(b"host", b"testserver"), (b"content-type", b"application/json"), (b"x-api-key", b"synthetic-writer")]
+    asyncio.run(app(_asgi_scope(headers), receive, send))
+    assert dispatched == [{"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "write_tool"}}], responses
+    assert next(item for item in responses if item["type"] == "http.response.start")["status"] == 200
+
+    dispatched.clear()
+    oversized_chunks = [b"x" * MAX_MCP_BODY_BYTES, b"y"]
+    index = 0
+    responses.clear()
+
+    async def oversized_receive():
+        nonlocal index
+        if index >= len(oversized_chunks):
+            return {"type": "http.disconnect"}
+        chunk = oversized_chunks[index]
+        more = index < len(oversized_chunks) - 1
+        index += 1
+        return {"type": "http.request", "body": chunk, "more_body": more}
+
+    asyncio.run(app(_asgi_scope(headers), oversized_receive, send))
+    assert dispatched == []
+    assert next(item for item in responses if item["type"] == "http.response.start")["status"] == 413
+
+
+def test_mcp_auth_caps_zero_byte_chunk_events(monkeypatch):
+    from mcp_auth import MAX_MCP_BODY_EVENTS, protect_mcp
+
+    monkeypatch.setenv("API_READ_KEYS", "synthetic-reader")
+    monkeypatch.delenv("API_WRITE_KEYS", raising=False)
+    monkeypatch.delenv("API_KEY", raising=False)
+    monkeypatch.delenv("API_KEYS", raising=False)
+    app = FastAPI()
+    protect_mcp(app, security.verify_api_key, tool_roles={"safe_read": "read"})
+    sent = []
+    calls = 0
+
+    @app.post("/mcp/")
+    async def endpoint(payload: dict):
+        pytest.fail("excessive chunk events must not dispatch")
+
+    async def receive():
+        nonlocal calls
+        calls += 1
+        return {"type": "http.request", "body": b"", "more_body": True}
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(app(_asgi_scope([(b"host", b"testserver"), (b"x-api-key", b"synthetic-reader")]), receive, send))
+    assert calls == MAX_MCP_BODY_EVENTS + 1
+    assert next(item for item in sent if item["type"] == "http.response.start")["status"] == 413
+
+
+def test_intelligence_receiver_classifies_all_current_tools_as_read_only():
+    source = Path(__file__).resolve().parents[2] / "intelligence_mcp.py"
+    tree = ast.parse(source.read_text(encoding="utf-8"))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "protect_mcp"
+    ]
+    assert len(calls) == 1
+    roles = next(keyword.value for keyword in calls[0].keywords if keyword.arg == "tool_roles")
+    assert ast.literal_eval(roles) == {
+        "intelligence_get_hot_topics": "read",
+        "intelligence_find_business_leads": "read",
+        "intelligence_get_trending_repos": "read",
+        "intelligence_daily_pulse": "read",
+    }

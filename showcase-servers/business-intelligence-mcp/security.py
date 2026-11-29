@@ -234,6 +234,21 @@ def _load_active_api_keys() -> list[str]:
     return [fallback] if fallback else []
 
 
+def _load_role_api_keys() -> tuple[set[str], set[str]]:
+    """Return (read-capable, write-capable) keys; legacy keys stay full access."""
+    def parse(name: str) -> set[str]:
+        return {item.strip() for item in os.getenv(name, "").split(",") if item.strip()}
+
+    legacy = set(_load_active_api_keys())
+    read_keys = parse("API_READ_KEYS")
+    write_keys = parse("API_WRITE_KEYS")
+    if read_keys & write_keys:
+        raise HTTPException(status_code=500, detail="API read and write key sets must be disjoint")
+    if read_keys & legacy:
+        raise HTTPException(status_code=500, detail="Read-only API keys must not appear in full-access legacy key sets")
+    return read_keys | write_keys | legacy, write_keys | legacy
+
+
 def _load_revoked_api_keys() -> set[str]:
     raw_revoked = os.getenv("REVOKED_API_KEYS", "")
     return {item.strip() for item in raw_revoked.split(",") if item.strip()}
@@ -245,17 +260,36 @@ def revoke_api_key(app: FastAPI, api_key: str) -> None:
     app.state.revoked_api_keys.add(api_key)
 
 
-def verify_api_key(request: Request, x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-    active_api_keys = _load_active_api_keys()
-    if not active_api_keys:
-        raise HTTPException(status_code=500, detail="API_KEY is not configured")
+def _verify_api_key(request: Request, x_api_key: str | None, required_role: str) -> None:
+    read_keys, write_keys = _load_role_api_keys()
+    if not read_keys:
+        raise HTTPException(status_code=500, detail="API key is not configured")
 
     revoked_api_keys = set(_load_revoked_api_keys())
     runtime_revoked = getattr(request.app.state, "revoked_api_keys", set())
     revoked_api_keys.update(runtime_revoked)
 
-    if not x_api_key or x_api_key in revoked_api_keys or x_api_key not in active_api_keys:
+    allowed = write_keys if required_role == "write" else read_keys
+    if not x_api_key or x_api_key in revoked_api_keys or x_api_key not in allowed:
         raise HTTPException(status_code=401, detail="Invalid API key")
+
+
+def verify_api_key(request: Request, x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+    _verify_api_key(request, x_api_key, "read")
+
+
+def verify_write_api_key(request: Request, x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+    _verify_api_key(request, x_api_key, "write")
+
+
+def require_api_key_role(role: str):
+    if role not in {"read", "write"}:
+        raise ValueError("role must be read or write")
+
+    def dependency(request: Request, x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
+        _verify_api_key(request, x_api_key, role)
+
+    return dependency
 
 
 def _enforce_rate_limit_with_redis(request: Request, limit: int, window: int) -> bool:

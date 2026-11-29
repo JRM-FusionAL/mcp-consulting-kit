@@ -38,7 +38,12 @@ initialize_rate_limit_store(app)
 from mcp_transport import mcp
 mcp.settings.streamable_http_path = "/"
 mcp_app = mcp.streamable_http_app()
-protect_mcp(app, verify_api_key)
+protect_mcp(app, verify_api_key, tool_roles={
+    "scrape_article": "read",
+    "scrape_links": "read",
+    "scrape_tables": "read",
+    "parse_rss": "read",
+})
 app.mount("/mcp", mcp_app)
 from fastapi.staticfiles import StaticFiles
 _well_known_dir = Path(__file__).resolve().parent / "well-known"

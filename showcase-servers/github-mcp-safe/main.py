@@ -26,7 +26,7 @@ for _candidate in _SECURITY_CANDIDATES:
         sys.path.insert(0, str(_candidate))
         break
 
-from security import configure_cors, configure_observability, initialize_rate_limit_store, verify_api_key
+from security import configure_cors, configure_observability, initialize_rate_limit_store, verify_api_key, verify_write_api_key
 from mcp_auth import protect_mcp
 
 from mcp_transport import mcp
@@ -57,7 +57,12 @@ initialize_rate_limit_store(app)
 
 mcp.settings.streamable_http_path = "/"
 mcp_app = mcp.streamable_http_app()
-protect_mcp(app, verify_api_key)
+protect_mcp(app, verify_api_key, verify_write_api_key, {
+    "list_issues": "read",
+    "bulk_analyze_issues": "read",
+    "get_rate_limit_status": "read",
+    "create_issue": "write",
+})
 app.mount("/mcp", mcp_app)
 
 @app.get("/health")

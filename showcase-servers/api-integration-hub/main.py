@@ -23,7 +23,7 @@ app = FastAPI(
 apply_security_baseline(app)
 
 COMMON_PATH = Path(__file__).resolve().parent / "showcase_servers" / "common"
-if not COMMON_PATH.exists():
+if not COMMON_PATH.exists() or not (COMMON_PATH / "mcp_auth.py").exists():
     COMMON_PATH = Path(__file__).resolve().parents[1] / "common"
 if str(COMMON_PATH) not in sys.path:
     sys.path.insert(0, str(COMMON_PATH))
@@ -34,6 +34,7 @@ from security import (
     enforce_rate_limit,
     initialize_rate_limit_store,
     verify_api_key,
+    verify_write_api_key,
 )
 from mcp_auth import protect_mcp
 
@@ -44,7 +45,11 @@ initialize_rate_limit_store(app)
 from mcp_transport import mcp
 mcp.settings.streamable_http_path = "/"
 mcp_app = mcp.streamable_http_app()
-protect_mcp(app, verify_api_key)
+protect_mcp(app, verify_api_key, verify_write_api_key, {
+    "stripe_customer_lookup": "read",
+    "slack_send": "write",
+    "github_create_issue": "write",
+})
 app.mount("/mcp", mcp_app)
 
 
@@ -67,7 +72,7 @@ def health():
 @app.post("/slack/send")
 def slack_send(
     req: SlackMessageRequest,
-    _auth: None = Depends(verify_api_key),
+    _auth: None = Depends(verify_write_api_key),
     _rate_limit: None = Depends(enforce_rate_limit),
 ):
     try:
@@ -78,7 +83,7 @@ def slack_send(
 @app.post("/github/create-issue")
 async def github_create_issue(
     req: GitHubIssueRequest,
-    _auth: None = Depends(verify_api_key),
+    _auth: None = Depends(verify_write_api_key),
     _rate_limit: None = Depends(enforce_rate_limit),
 ):
     try:
