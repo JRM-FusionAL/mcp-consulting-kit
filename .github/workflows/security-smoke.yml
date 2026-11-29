@@ -48,6 +48,14 @@ jobs:
         working-directory: showcase-servers/social-poster-mcp
         run: python -m pytest test_twitter_client.py -q
 
+  t08-windows-config:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Exercise synthetic Claude config protection with Windows DPAPI
+        shell: pwsh
+        run: ./tests/test_harden_claude_mcp_config.ps1
+
   security-scan:
     runs-on: ubuntu-latest
     steps:
@@ -90,11 +98,3 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           trivyignores: .trivyignore
-
-  t08-windows-config:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Exercise synthetic Claude config protection with Windows DPAPI
-        shell: pwsh
-        run: ./tests/test_harden_claude_mcp_config.ps1
