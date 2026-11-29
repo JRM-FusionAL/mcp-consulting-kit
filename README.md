@@ -254,7 +254,7 @@ The script pauses and asks you to quit Claude Desktop if it is still running, th
 3. Runs health checks against the active port set
 4. Launches Claude Desktop
 
-Harden and validate Claude Desktop MCP config directly (backup + no-BOM JSON write + schema checks):
+Harden and validate Claude Desktop MCP config directly (encrypted recovery backup + atomic, no-BOM JSON write + validation):
 
 ```powershell
 # local server ports (8009/8101/8102/8103)
@@ -264,7 +264,11 @@ Harden and validate Claude Desktop MCP config directly (backup + no-BOM JSON wri
 ./scripts/harden-claude-mcp-config.ps1 -UseTunnelPorts
 ```
 
-This script will refuse to run while Claude is open unless you pass `-AllowClaudeRunning`.
+The script preserves unrelated settings, removes the credentialed `github-safe` and `notion-mcp` entries instead of carrying their secrets forward, and pins `mcp-remote` to `0.17.2`. HTTP is allowed only for the generated `localhost` bridge URLs. Reacquire GitHub and Notion credentials through a reviewed user-bound credential broker before re-enabling those servers; this script does not implement client interpolation or a broker.
+
+Backups are encrypted with Windows CurrentUser DPAPI and receive an owner-only ACL. Inspect backup age and ACLs without reading contents using `./scripts/harden-claude-mcp-config.ps1 -ListBackups`. Backups are never auto-deleted; an operator must decide whether an aged backup can be removed. Treat entries marked `LegacyPossiblyCleartext=true` as sensitive. Restore a protected backup with `./scripts/harden-claude-mcp-config.ps1 -RestoreBackup <backup-path>`. Restore validates JSON before atomically replacing the config. The script refuses to run while Claude is open unless you pass `-AllowClaudeRunning`.
+
+The script has a synthetic-only `-TestMode -ConfigPath <temp-file>` option for non-Windows tests. It requires a temporary `T08_TEST_BACKUP_KEY`; do not use that mode or key with real configs. Windows acceptance still requires a disposable Windows profile to verify DPAPI, ACLs, Claude Desktop behavior, interrupted replacement, and restore.
 
 If you want to keep Claude closed while only preparing the tunnel:
 

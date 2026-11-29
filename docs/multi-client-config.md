@@ -6,7 +6,9 @@
 ---
 
 ## Claude Desktop
-**File:** `C:\Users\puddi\AppData\Roaming\Claude\claude_desktop_config.json`
+**File:** `%APPDATA%\Claude\claude_desktop_config.json`
+
+Use `scripts/harden-claude-mcp-config.ps1` to update the supported stdio bridge entries. It preserves unrelated fields, removes credentialed GitHub/Notion entries until a reviewed user-bound credential broker is configured, and pins `mcp-remote`. Protected backups use Windows CurrentUser DPAPI plus an owner-only ACL. List backup age and ACL metadata with `-ListBackups`; restore a selected file with `-RestoreBackup <path>`. Expired backups require an operator decision before manual removal.
 
 Add these alongside the existing `fusional-gateway` entry:
 
